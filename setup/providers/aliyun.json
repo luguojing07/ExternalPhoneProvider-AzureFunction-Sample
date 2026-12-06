@@ -1,0 +1,41 @@
+{
+  "deployment": {
+    "enabled": true,
+    "providerName": "Aliyun",
+    "languages": [
+      "javascript"
+    ],
+    "supportedEndpointRegions": [
+      "global"
+    ],
+    "authentication": {
+      "mode": "apiKey",
+      "identityKeyVaultSecretName": "aliyun-access-key-id",
+      "keyVaultSecretName": "aliyun-access-key-secret"
+    },
+    "routes": {
+      "global": {
+        "smsEndpoint": "https://dysmsapi.aliyuncs.com/",
+        "voiceEndpoint": "https://dysmsapi.aliyuncs.com/",
+        "timeoutMilliseconds": 2500,
+        "retryIntervalSeconds": 30
+      }
+    },
+    "environmentVariables": {
+      "ALIYUN_SIGN_NAME": {
+        "displayName": "Approved mainland SMS sign name",
+        "source": "input",
+        "required": true
+      },
+      "ALIYUN_TEMPLATE_CODE": {
+        "displayName": "Approved SMS template with code variable",
+        "source": "input",
+        "required": true,
+        "validation": {
+          "type": "pattern",
+          "pattern": "^SMS_[0-9]+$"
+        }
+      }
+    }
+  }
+}

@@ -2,6 +2,11 @@
   "schemaVersion": 1,
   "providers": [
     {
+      "id": "aliyun",
+      "displayName": "Aliyun",
+      "file": "aliyun.json"
+    },
+    {
       "id": "telesign",
       "displayName": "Telesign",
       "file": "telesign.json"
