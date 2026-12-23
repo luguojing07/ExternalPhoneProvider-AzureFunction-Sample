@@ -37,11 +37,38 @@ test('map provider acceptance, invalid results, rate limiting and policy blocks'
         return provider.interpretResponse({ providerHttpStatus: http, ok: http >= 200 && http < 300, validJson, json: {Code, BizId} }).httpStatus;
     }
     assert.equal(status('OK', '123456'), 200);
-    assert.equal(status('OK', undefined), 502);
+    assert.equal(status('OK', '123456', 200, false), 502);
     assert.equal(status('OK', '123456', 400), 400);
     assert.equal(status('isv.BUSINESS_LIMIT_CONTROL'), 429);
     assert.equal(status('isv.BLACK_KEY_CONTROL_LIMIT'), 422);
     assert.equal(status('isv.SMS_TEMPLATE_ILLEGAL'), 502);
     assert.equal(status('unknown'), 502);
     assert.equal(status(undefined, undefined, 200, false), 502);
+});
+
+test('SendSms OK is acceptance even when the receipt cannot be stored', () => {
+    for (const BizId of [undefined, null, '', 123, 'a'.repeat(129), 'bad\nreceipt', '<unsafe>']) {
+        const result = provider.interpretResponse({
+            ok: true, validJson: true, providerHttpStatus: 200, json: { Code: 'OK', BizId },
+        });
+        assert.equal(result.httpStatus, 200);
+        assert.equal(result.outcome, 'Continue');
+        assert.equal(result.failureReason, null);
+        assert.equal(result.providerStatusName, 'OK');
+        assert.equal(result.providerMessageId, null);
+    }
+});
+
+test('preserve safe receipt IDs including caret, but never infer acceptance from a receipt alone', () => {
+    for (const BizId of ['123456', '900000000000000000^0']) {
+        const response = { ok: true, validJson: true, providerHttpStatus: 200, json: { Code: 'OK', BizId } };
+        const result = provider.interpretResponse(response);
+        assert.equal(result.httpStatus, 200);
+        assert.equal(result.providerMessageId, BizId);
+        for (const Code of [undefined, 'ok', 'UNKNOWN', 'isv.SMS_SIGNATURE_ILLEGAL']) {
+            const failure = provider.interpretResponse({ ...response, json: { Code, BizId } });
+            assert.equal(failure.httpStatus, 502);
+            assert.equal(failure.providerMessageId, null);
+        }
+    }
 });
