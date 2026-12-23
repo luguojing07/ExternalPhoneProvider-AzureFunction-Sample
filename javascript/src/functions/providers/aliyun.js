@@ -58,8 +58,9 @@ function createRequest({ channel, endpoint, delivery, credential, env }) {
 function interpretResponse(response) {
     const code = response.json?.Code;
     const bizId = response.json?.BizId;
-    const accepted = response.ok && response.validJson && code === 'OK'
-        && typeof bizId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(bizId);
+    // SendSms reports acceptance in Code. BizId is only a receipt lookup key.
+    const accepted = response.ok && response.validJson && code === 'OK';
+    const safeReceipt = typeof bizId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:^-]{0,127}$/.test(bizId);
     const blocked = code === 'isv.BLACK_KEY_CONTROL_LIMIT';
     const throttled = code === 'isv.BUSINESS_LIMIT_CONTROL' || response.providerHttpStatus === 429;
     let outcome = OUTCOME.FAIL;
@@ -70,7 +71,7 @@ function interpretResponse(response) {
         outcome, statusRecognized, providerHttpStatus: response.providerHttpStatus,
         providerStatusName: statusRecognized && (knownFailures.has(code) || blocked || accepted
             || code === 'isv.BUSINESS_LIMIT_CONTROL') ? code : null,
-        providerMessageId: accepted ? bizId : null,
+        providerMessageId: accepted && safeReceipt ? bizId : null,
         httpStatus: throttled ? 429 : undefined,
         failureReason: throttled ? 'provider_throttled' : classifyFailure({
             providerHttpStatus: response.providerHttpStatus, outcome, statusRecognized, validJson: response.validJson,
