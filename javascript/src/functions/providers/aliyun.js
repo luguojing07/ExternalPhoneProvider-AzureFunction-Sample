@@ -4,6 +4,9 @@ const { createHash, createHmac, randomUUID } = require('node:crypto');
 const { OUTCOME, ProviderResult, classifyFailure } = require('../providerResult');
 
 const endpointUrl = 'https://dysmsapi.aliyuncs.com/';
+// The SendMessageToGlobe API region is independent of the recipient's country.
+const globeRegion = 'ap-southeast-1';
+const globeUrl = 'https://dysmsapi.' + globeRegion + '.aliyuncs.com/';
 const credentialSpec = Object.freeze({
     mode: 'apiKey',
     identityKeyVaultSecretName: 'aliyun-access-key-id',
@@ -13,7 +16,7 @@ const algorithm = 'ACS3-HMAC-SHA256';
 const knownFailures = new Set([
     'isv.SMS_SIGNATURE_ILLEGAL', 'isv.SMS_TEMPLATE_ILLEGAL', 'isv.TEMPLATE_PARAMS_ILLEGAL',
     'isv.TEMPLATE_MISSING_PARAMETERS', 'isv.AMOUNT_NOT_ENOUGH', 'isv.MOBILE_NUMBER_ILLEGAL',
-    'SignatureDoesNotMatch', 'InvalidAccessKeyId.NotFound',
+    'SignatureDoesNotMatch', 'InvalidAccessKeyId.NotFound', 'InvalidRegion',
 ]);
 
 function sha256(value) {
@@ -22,27 +25,39 @@ function sha256(value) {
 
 function createRequest({ channel, endpoint, delivery, credential, env }) {
     if (channel !== 'sms' || endpoint !== endpointUrl) throw new Error('Unsupported channel or endpoint');
-    if (!/^\+861[0-9]{10}$/.test(delivery.phoneNumber)) throw new Error('Unsupported destination');
+    const { phoneNumber } = delivery;
+    if (typeof phoneNumber !== 'string') throw new Error('Unsupported destination');
+    const mainland = /^\+861[0-9]{10}$/.test(phoneNumber);
+    // Only Macau mobile numbers and Mexico's current ten-digit numbering plan.
+    if (!mainland && !/^\+(?:8536[0-9]{7}|52[2-9][0-9]{9})$/.test(phoneNumber)) {
+        throw new Error('Unsupported destination');
+    }
     if (typeof delivery.otp !== 'string' || !/^[0-9]{4,6}$/.test(delivery.otp)) {
         throw new Error('Missing or unsupported template code');
     }
-    if (!env.ALIYUN_SIGN_NAME || !env.ALIYUN_TEMPLATE_CODE || !credential.identity || !credential.secret) {
+    if (!credential.identity || !credential.secret || (mainland && (!env.ALIYUN_SIGN_NAME || !env.ALIYUN_TEMPLATE_CODE))) {
         throw new Error('Missing SMS configuration');
     }
-    const body = new URLSearchParams({
-        PhoneNumbers: delivery.phoneNumber,
+    const url = mainland ? endpointUrl : globeUrl;
+    const body = new URLSearchParams(mainland ? {
+        PhoneNumbers: phoneNumber,
         SignName: env.ALIYUN_SIGN_NAME,
         TemplateCode: env.ALIYUN_TEMPLATE_CODE,
         TemplateParam: JSON.stringify({ code: delivery.otp }),
+    } : {
+        RegionId: globeRegion,
+        To: phoneNumber.slice(1),
+        Type: 'OTP',
+        Message: 'Your COMTECH verification code is ' + delivery.otp + '. Do not share this code with anyone.',
     }).toString();
     const headers = {
         'content-type': 'application/x-www-form-urlencoded',
-        host: 'dysmsapi.aliyuncs.com',
-        'x-acs-action': 'SendSms',
+        host: new URL(url).host,
+        'x-acs-action': mainland ? 'SendSms' : 'SendMessageToGlobe',
         'x-acs-content-sha256': sha256(body),
         'x-acs-date': new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
         'x-acs-signature-nonce': randomUUID(),
-        'x-acs-version': '2017-05-25',
+        'x-acs-version': mainland ? '2017-05-25' : '2018-05-01',
     };
     const names = Object.keys(headers).sort();
     const canonicalHeaders = names.map(name => name + ':' + headers[name] + '\n').join('');
@@ -52,15 +67,18 @@ function createRequest({ channel, endpoint, delivery, credential, env }) {
         .update(algorithm + '\n' + sha256(canonical), 'utf8').digest('hex');
     headers.authorization = algorithm + ' Credential=' + credential.identity
         + ',SignedHeaders=' + signedHeaders + ',Signature=' + signature;
-    return { url: endpointUrl, method: 'POST', headers, body };
+    return { url, method: 'POST', headers, body };
 }
 
 function interpretResponse(response) {
-    const code = response.json?.Code;
-    const bizId = response.json?.BizId;
-    // SendSms reports acceptance in Code. BizId is only a receipt lookup key.
-    const accepted = response.ok && response.validJson && code === 'OK';
-    const safeReceipt = typeof bizId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:^-]{0,127}$/.test(bizId);
+    const json = response.json ?? {};
+    const globe = Object.hasOwn(json, 'ResponseCode') || Object.hasOwn(json, 'MessageId');
+    const code = globe ? json.ResponseCode : json.Code;
+    const receipt = globe ? json.MessageId : json.BizId;
+    // Never infer acceptance from a receipt or a conflicting status.
+    const accepted = response.ok && response.validJson && code === 'OK'
+        && (!globe || !Object.hasOwn(json, 'Code') || json.Code === 'OK');
+    const safeReceipt = typeof receipt === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:^-]{0,127}$/.test(receipt);
     const blocked = code === 'isv.BLACK_KEY_CONTROL_LIMIT';
     const throttled = code === 'isv.BUSINESS_LIMIT_CONTROL' || response.providerHttpStatus === 429;
     let outcome = OUTCOME.FAIL;
@@ -71,7 +89,7 @@ function interpretResponse(response) {
         outcome, statusRecognized, providerHttpStatus: response.providerHttpStatus,
         providerStatusName: statusRecognized && (knownFailures.has(code) || blocked || accepted
             || code === 'isv.BUSINESS_LIMIT_CONTROL') ? code : null,
-        providerMessageId: accepted && safeReceipt ? bizId : null,
+        providerMessageId: accepted && safeReceipt ? receipt : null,
         httpStatus: throttled ? 429 : undefined,
         failureReason: throttled ? 'provider_throttled' : classifyFailure({
             providerHttpStatus: response.providerHttpStatus, outcome, statusRecognized, validJson: response.validJson,
