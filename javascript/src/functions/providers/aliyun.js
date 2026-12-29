@@ -28,8 +28,8 @@ function createRequest({ channel, endpoint, delivery, credential, env }) {
     const { phoneNumber } = delivery;
     if (typeof phoneNumber !== 'string') throw new Error('Unsupported destination');
     const mainland = /^\+861[0-9]{10}$/.test(phoneNumber);
-    // Only Macau mobile numbers and Mexico's current ten-digit numbering plan.
-    if (!mainland && !/^\+(?:8536[0-9]{7}|52[2-9][0-9]{9})$/.test(phoneNumber)) {
+    const hongKong = /^\+852[4-9][0-9]{7}$/.test(phoneNumber);
+    if (!mainland && !hongKong && !/^\+(?:8536[0-9]{7}|52[2-9][0-9]{9})$/.test(phoneNumber)) {
         throw new Error('Unsupported destination');
     }
     if (typeof delivery.otp !== 'string' || !/^[0-9]{4,6}$/.test(delivery.otp)) {
@@ -47,6 +47,8 @@ function createRequest({ channel, endpoint, delivery, credential, env }) {
     } : {
         RegionId: globeRegion,
         To: phoneNumber.slice(1),
+        // The registered Sender ID applies only to Hong Kong. Sign it with the rest of the form.
+        ...(hongKong ? { From: 'COMTECH' } : {}),
         Type: 'OTP',
         Message: 'Your COMTECH verification code is ' + delivery.otp + '. Do not share this code with anyone.',
     }).toString();

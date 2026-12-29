@@ -22,6 +22,7 @@ test('build a signed form, preserve code and sign name, never put them in the UR
     assert.equal(headers['x-acs-action'], 'SendSms');
     assert.equal(headers['x-acs-version'], '2017-05-25');
     assert.equal(form.has('Message'), false);
+    assert.equal(form.has('From'), false);
     assert.equal(form.has('RegionId'), false);
     verifySignature(headers, body);
 });
@@ -33,6 +34,34 @@ function verifySignature(headers, body) {
     const signature = createHmac('sha256', request.credential.secret).update('ACS3-HMAC-SHA256\n' + hash(canonical)).digest('hex');
     assert.equal(headers.authorization, 'ACS3-HMAC-SHA256 Credential=offlineId,SignedHeaders=' + fields.join(';') + ',Signature=' + signature);
 }
+test('Hong Kong signs the registered Sender ID and preserves the OTP including leading zeros', () => {
+    for (const first of '456789') {
+        const phoneNumber = '+852' + first + '1234567';
+        const { method, url, headers, body } = provider.createRequest({
+            ...request, delivery: { ...request.delivery, phoneNumber, from: 'ignored', message: 'ignored' },
+        });
+        assert.equal(method, 'POST');
+        assert.equal(url, 'https://dysmsapi.ap-southeast-1.aliyuncs.com/');
+        assert.equal(headers.host, new URL(url).host);
+        assert.equal(headers['x-acs-action'], 'SendMessageToGlobe');
+        assert.equal(headers['x-acs-version'], '2018-05-01');
+        const params = new URLSearchParams(body);
+        assert.equal(params.size, 5);
+        assert.deepEqual(Object.fromEntries(params), {
+            RegionId: 'ap-southeast-1', To: phoneNumber.slice(1), From: 'COMTECH', Type: 'OTP',
+            Message: 'Your COMTECH verification code is 012345. Do not share this code with anyone.',
+        });
+        verifySignature(headers, body);
+    }
+});
+test('Hong Kong rejects malformed, multiple or out-of-scope numbers', () => {
+    for (const phoneNumber of ['+85221234567', '+85231234567', '+8526123456', '+852612345678',
+        '85261234567', '+852 61234567', '+85261234567,+85291234567', '+85261234567&From=OTHER']) {
+        assert.throws(() => provider.createRequest({
+            ...request, delivery: { ...request.delivery, phoneNumber },
+        }), /Unsupported destination/);
+    }
+});
 test('Macau and Mexico send one OTP via SendMessageToGlobe without a custom Sender ID', () => {
     for (const phoneNumber of ['+85361234567', '+525512345678']) {
         const { method, url, headers, body } = provider.createRequest({
@@ -65,7 +94,7 @@ test('international routing never uses a caller-supplied host and does not accep
     assert.equal(rejected.providerMessageId, null);
 });
 test('reject other regions, malformed destinations, multiple numbers and invalid international OTPs', () => {
-    for (const phoneNumber of ['+85261234567', '+6591234567', '+85321234567', '+8536123456',
+    for (const phoneNumber of ['+6591234567', '+85321234567', '+8536123456',
         '+853612345678', '+5215512345678', '+52551234567', '+525512345678,+85361234567',
         '+525512345678 ', ['+85361234567']]) {
         assert.throws(() => provider.createRequest({
